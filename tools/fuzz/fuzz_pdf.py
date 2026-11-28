@@ -48,9 +48,23 @@ class _Registry:
         return self._src
 
 
-# JavaScript only runs through an action dictionary: << /S /JavaScript /JS ... >>.
-# Walk the *parsed* objects: text matching gives false positives for names like
-# "/JavaScript95" or for strings that merely contain "<</S/JavaScript/JS ...>>".
+# JavaScript only runs through an action dictionary: << /S /JavaScript /JS ... >>, and
+# only if /JS holds a script (a text string or stream). Walk the *parsed* objects: text
+# matching gives false positives for names like "/JavaScript95" or for strings that merely
+# contain "<</S/JavaScript/JS ...>>". Not findings: "/JS null" (null means the key is
+# absent) and "/JS ()" (an empty script, which is what scrub() leaves behind).
+def _is_script(val) -> bool:
+    if mupdf.pdf_is_stream(val):    # only true for the indirect reference itself
+        try:
+            return len(mupdf.pdf_load_stream(val).fz_buffer_extract()) > 0
+        except Exception:
+            return True     # can't decode it: assume a viewer might
+    val = mupdf.pdf_resolve_indirect(val)
+    if mupdf.pdf_is_string(val):
+        return mupdf.pdf_to_str_len(val) > 0
+    return False            # null, names, numbers, ...: nothing to run
+
+
 def _obj_has_js(obj, depth=0) -> bool:
     if depth > 64 or mupdf.pdf_is_indirect(obj):   # each indirect object is checked on its own
         return False
@@ -58,9 +72,7 @@ def _obj_has_js(obj, depth=0) -> bool:
         for i in range(mupdf.pdf_dict_len(obj)):
             key = mupdf.pdf_to_name(mupdf.pdf_dict_get_key(obj, i))
             val = mupdf.pdf_dict_get_val(obj, i)
-            if key == "JS":
-                return True
-            if key == "S" and mupdf.pdf_is_name(val) and mupdf.pdf_to_name(val) == "JavaScript":
+            if key == "JS" and _is_script(val):
                 return True
             if _obj_has_js(val, depth + 1):
                 return True

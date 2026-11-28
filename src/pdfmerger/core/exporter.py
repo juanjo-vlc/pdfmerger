@@ -72,6 +72,17 @@ def sanitize_document(doc: pymupdf.Document) -> None:
                     doc.xref_set_key(xref, key, "null")
             except Exception:
                 pass
+        # scrub() replaces each JavaScript action object with an empty stub
+        # (<</S/JavaScript/JS()>>) and leaves actions written inline as /A <<...>>.
+        # Drop both so no JavaScript action is left at all.
+        try:
+            if doc.xref_get_key(xref, "S")[1] == "/JavaScript":
+                doc.xref_set_key(xref, "S", "null")
+                doc.xref_set_key(xref, "JS", "null")
+            if doc.xref_get_key(xref, "A/S")[1] == "/JavaScript":
+                doc.xref_set_key(xref, "A", "null")
+        except Exception:
+            pass
 
 
 def apply_metadata(doc: pymupdf.Document, metadata: dict) -> None:
