@@ -180,26 +180,34 @@ def test_damaged_input_still_gives_clean_output(reg, tmp_path):
 
 
 def _js_actions(doc):
-    """xrefs of objects that still hold a JavaScript action (top level or inline /A)."""
+    """xrefs of objects that still hold a JavaScript action or a /JS script (top level or
+    inline /A)."""
     return [x for x in range(1, doc.xref_length())
             if "/JavaScript" in doc.xref_get_key(x, "S")[1]
-            or "/JavaScript" in doc.xref_get_key(x, "A/S")[1]]
+            or "/JavaScript" in doc.xref_get_key(x, "A/S")[1]
+            or doc.xref_get_key(x, "JS")[0] != "null"
+            or doc.xref_get_key(x, "A/JS")[0] != "null"]
 
 
 def test_sanitize_drops_javascript_actions_on_annotations(reg, tmp_path):
     """Regression (found by fuzzing): scrub() left an empty <</S/JavaScript/JS()>> stub
-    behind for actions that are not reached through /AA or /OpenAction."""
+    behind for actions that are not reached through /AA or /OpenAction, and kept /JS
+    scripts whose /S was missing."""
     doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text((72, 72), "ANNOT")
-    for i in range(2):
+    for i in range(3):
         annot = page.add_text_annot((72 + 40 * i, 100), "note")
         if i == 0:                                   # action in its own object
             js = doc.get_new_xref()
             doc.update_object(js, "<< /S /JavaScript /JS (app.alert('ref')) >>")
             doc.xref_set_key(annot.xref, "A", f"{js} 0 R")
-        else:                                        # action written inline
+        elif i == 1:                                 # action written inline
             doc.xref_set_key(annot.xref, "A", "<< /S /JavaScript /JS (app.alert('inline')) >>")
+        else:                                        # script without /S (found by fuzzing)
+            js = doc.get_new_xref()
+            doc.update_object(js, "<< /JS (app.alert('no-s')) >>")
+            doc.xref_set_key(annot.xref, "A", f"{js} 0 R")
     path = tmp_path / "annots.pdf"
     doc.save(str(path))
     doc.close()
@@ -218,10 +226,14 @@ def test_sanitize_drops_javascript_actions_on_annotations(reg, tmp_path):
 
 
 @pytest.mark.parametrize("name", ["javascript-stub-left-by-scrub.bin",
-                                  "javascript-key-with-null-value.bin"])
+                                  "javascript-key-with-null-value.bin",
+                                  "javascript-action-without-s.bin"])
 def test_sanitize_fuzz_regressions_have_no_javascript_action(reg, tmp_path, name):
     path = os.path.join(os.path.dirname(__file__), "..", "tools", "fuzz", "regressions", name)
-    src = reg.add(path)
+    pdf = tmp_path / "in.pdf"          # opened as PDF whatever the header, like the fuzzer does
+    with open(path, "rb") as f:
+        pdf.write_bytes(f.read())
+    src = reg.add(str(pdf))
     out = tmp_path / "out.pdf"
     export([PageRef(src.id, 0)], reg, {}, ExportOptions(sanitize=True), str(out))
     d = pymupdf.open(out)
