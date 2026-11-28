@@ -177,3 +177,53 @@ def test_damaged_input_still_gives_clean_output(reg, tmp_path):
             d.close()
         else:
             assert verify_output(data, 1)
+
+
+def _js_actions(doc):
+    """xrefs of objects that still hold a JavaScript action (top level or inline /A)."""
+    return [x for x in range(1, doc.xref_length())
+            if "/JavaScript" in doc.xref_get_key(x, "S")[1]
+            or "/JavaScript" in doc.xref_get_key(x, "A/S")[1]]
+
+
+def test_sanitize_drops_javascript_actions_on_annotations(reg, tmp_path):
+    """Regression (found by fuzzing): scrub() left an empty <</S/JavaScript/JS()>> stub
+    behind for actions that are not reached through /AA or /OpenAction."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "ANNOT")
+    for i in range(2):
+        annot = page.add_text_annot((72 + 40 * i, 100), "note")
+        if i == 0:                                   # action in its own object
+            js = doc.get_new_xref()
+            doc.update_object(js, "<< /S /JavaScript /JS (app.alert('ref')) >>")
+            doc.xref_set_key(annot.xref, "A", f"{js} 0 R")
+        else:                                        # action written inline
+            doc.xref_set_key(annot.xref, "A", "<< /S /JavaScript /JS (app.alert('inline')) >>")
+    path = tmp_path / "annots.pdf"
+    doc.save(str(path))
+    doc.close()
+
+    src = reg.add(str(path))
+    plain, clean = tmp_path / "plain.pdf", tmp_path / "clean.pdf"
+    export([PageRef(src.id, 0)], reg, {}, ExportOptions(), str(plain))
+    export([PageRef(src.id, 0)], reg, {}, ExportOptions(sanitize=True), str(clean))
+    d = pymupdf.open(plain)
+    assert _js_actions(d)                        # carried over without sanitize
+    d.close()
+    d = pymupdf.open(clean)
+    assert d[0].get_text().strip() == "ANNOT"
+    assert _js_actions(d) == []
+    d.close()
+
+
+@pytest.mark.parametrize("name", ["javascript-stub-left-by-scrub.bin",
+                                  "javascript-key-with-null-value.bin"])
+def test_sanitize_fuzz_regressions_have_no_javascript_action(reg, tmp_path, name):
+    path = os.path.join(os.path.dirname(__file__), "..", "tools", "fuzz", "regressions", name)
+    src = reg.add(path)
+    out = tmp_path / "out.pdf"
+    export([PageRef(src.id, 0)], reg, {}, ExportOptions(sanitize=True), str(out))
+    d = pymupdf.open(out)
+    assert _js_actions(d) == []
+    d.close()
