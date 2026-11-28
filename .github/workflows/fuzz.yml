@@ -1,8 +1,9 @@
-name: Nightly fuzzing
+name: Weekly fuzzing
 
 on:
   schedule:
-    - cron: "17 2 * * *"
+    - cron: "17 2 * * 1"   # Monday: fuzz
+    - cron: "17 2 * * 4"   # Thursday: only touch the corpus cache (see keep-corpus)
   workflow_dispatch:
     inputs:
       seconds:
@@ -11,8 +12,13 @@ on:
 
 permissions: {}
 
+# The corpus (.fuzz/corpus) is kept between runs in the Actions cache, so each run starts
+# from the inputs earlier runs found instead of only from the seeds. Cache entries are
+# immutable: each run restores the newest one and saves a new one under its own key.
+
 jobs:
   fuzz:
+    if: github.event.schedule != '17 2 * * 4'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -22,12 +28,27 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Restore corpus
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-corpus-
+
       - name: Fuzz the PDF worker code path
         env:
           SECONDS_TO_RUN: ${{ inputs.seconds || '1800' }}
         run: |
           [[ "$SECONDS_TO_RUN" =~ ^[0-9]+$ ]] || { echo "::error::seconds must be a number"; exit 1; }
           tools/fuzz/run.sh "$SECONDS_TO_RUN"
+
+      # Saved even when the run found something: the corpus is still good.
+      - name: Save corpus
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload findings
         if: failure()
@@ -36,3 +57,17 @@ jobs:
           name: fuzz-findings
           path: .fuzz/artifacts/
           retention-days: 30
+
+  # GitHub evicts cache entries not accessed for 7 days, which is exactly the fuzzing
+  # interval. Restoring the corpus mid-week keeps it alive.
+  keep-corpus:
+    if: github.event.schedule == '17 2 * * 4'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .fuzz/corpus
+          key: fuzz-corpus-keepalive
+          restore-keys: fuzz-corpus-

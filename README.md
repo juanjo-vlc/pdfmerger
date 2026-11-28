@@ -161,7 +161,8 @@ These count as findings:
 - JavaScript that survives *sanitize*
 
 When you fix a finding, add the input to `tools/fuzz/regressions/` and add a unit test. The
-`Nightly fuzzing` workflow runs for 30 minutes every night and uploads any findings.
+`Weekly fuzzing` workflow runs for 30 minutes every Monday, keeps its corpus between runs in
+the Actions cache, and uploads any findings.
 
 ## Building the portable Windows package
 
