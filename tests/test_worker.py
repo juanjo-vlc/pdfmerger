@@ -175,3 +175,27 @@ def test_gui_process_never_loads_mupdf(tmp_path, pdf_a, pdf_b):
     assert "THUMB True" in r.stdout, r.stdout + r.stderr
     assert "MUPDF False" in r.stdout, r.stdout + r.stderr
     assert page_labels(out) == ["A1", "A2", "A3", "B1", "B2"]
+
+
+def test_worker_does_not_keep_mupdf_warnings(tmp_path):
+    """Muted MuPDF warnings piled up in PyMuPDF for the life of the worker: a memory
+    leak that grew with every damaged file (found by fuzzing as an out-of-memory)."""
+    from pdfmerger.core.worker import serve
+
+    src = os.path.join(os.path.dirname(__file__), os.pardir, "tools", "fuzz",
+                       "regressions", "warnings-pile-up-in-worker.bin")
+    damaged = str(tmp_path / "damaged.pdf")      # MuPDF picks the parser by extension
+    with open(src, "rb") as fh, open(damaged, "wb") as out:
+        out.write(fh.read())
+    rfile = io.BytesIO()
+    for i in range(20):
+        ipc.send(rfile, {"id": i, "op": "open", "sid": i, "path": damaged})
+    rfile.seek(0)
+    pymupdf.TOOLS.reset_mupdf_warnings()
+    wfile = io.BytesIO()
+    assert serve(rfile, wfile) == 0
+    wfile.seek(0)
+    first = ipc.recv(wfile)[0]
+    assert first["id"] == 0 and "page_count" in first   # the damaged file was parsed
+    # At most MuPDF's last "... repeated N times..." line, flushed after the final reset.
+    assert len(pymupdf.TOOLS.mupdf_warnings(reset=False).splitlines()) <= 1

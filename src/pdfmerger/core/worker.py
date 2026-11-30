@@ -130,6 +130,10 @@ def serve(rfile: BinaryIO, wfile: BinaryIO, selftest: bool = False) -> int:
             reply = {"id": req.get("id"), "error": kind_of(exc),
                      "message": (str(exc) or type(exc).__name__)[:2000]}
             payload = b""
+        # With display turned off, PyMuPDF still keeps every MuPDF warning in a list that
+        # only grows. Damaged files produce many, so a long-lived worker would leak
+        # memory without bound (found by fuzzing). Nothing reads them: drop them.
+        pymupdf.TOOLS.reset_mupdf_warnings()
         try:
             ipc.send(wfile, reply, payload)
         except (OSError, ipc.ProtocolError):

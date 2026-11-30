@@ -96,6 +96,15 @@ def _has_javascript(doc) -> bool:
 
 
 def TestOneInput(data: bytes) -> None:
+    try:
+        _test_one_input(data)
+    finally:
+        # Muted MuPDF warnings still pile up in PyMuPDF; over a million inputs that
+        # reached the -rss_limit_mb and was reported as an out-of-memory finding.
+        pymupdf.TOOLS.reset_mupdf_warnings()
+
+
+def _test_one_input(data: bytes) -> None:
     fdp = atheris.FuzzedDataProvider(data)
     mode = fdp.ConsumeIntInRange(0, len(OPTIONS) - 1)
     pdf = fdp.ConsumeBytes(fdp.remaining_bytes())
