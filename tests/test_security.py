@@ -180,13 +180,30 @@ def test_damaged_input_still_gives_clean_output(reg, tmp_path):
 
 
 def _js_actions(doc):
-    """xrefs of objects that still hold a JavaScript action or a /JS script (top level or
-    inline /A)."""
-    return [x for x in range(1, doc.xref_length())
-            if "/JavaScript" in doc.xref_get_key(x, "S")[1]
-            or "/JavaScript" in doc.xref_get_key(x, "A/S")[1]
-            or doc.xref_get_key(x, "JS")[0] != "null"
-            or doc.xref_get_key(x, "A/JS")[0] != "null"]
+    """xrefs of objects that still hold a JavaScript action or a /JS script, in the
+    object itself or in any dictionary nested in it (inline /A, /Next chains, ...)."""
+    from pymupdf import mupdf
+    pdf = mupdf.pdf_document_from_fz_document(doc.this)
+    found = []
+    for x in range(1, doc.xref_length()):
+        try:
+            stack = [mupdf.pdf_load_object(pdf, x)]
+        except Exception:
+            continue
+        while stack:
+            obj = stack.pop()
+            if mupdf.pdf_is_indirect(obj):
+                continue
+            if mupdf.pdf_is_dict(obj):
+                s = mupdf.pdf_dict_gets(obj, "S")
+                if (not mupdf.pdf_is_null(mupdf.pdf_dict_gets(obj, "JS"))
+                        or (mupdf.pdf_is_name(s) and mupdf.pdf_to_name(s) == "JavaScript")):
+                    found.append(x)
+                    break
+                stack += [mupdf.pdf_dict_get_val(obj, i) for i in range(mupdf.pdf_dict_len(obj))]
+            elif mupdf.pdf_is_array(obj):
+                stack += [mupdf.pdf_array_get(obj, i) for i in range(mupdf.pdf_array_len(obj))]
+    return found
 
 
 def test_sanitize_drops_javascript_actions_on_annotations(reg, tmp_path):
@@ -225,9 +242,35 @@ def test_sanitize_drops_javascript_actions_on_annotations(reg, tmp_path):
     d.close()
 
 
+def test_sanitize_drops_javascript_chained_through_next(reg, tmp_path):
+    """Regression (found by fuzzing): only the top level of each object and its /A were
+    checked, so a script in a nested dictionary survived, e.g. an action chained inline
+    through /Next."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    annot = page.add_rect_annot(pymupdf.Rect(72, 72, 144, 108))
+    doc.xref_set_key(annot.xref, "A", "<< /S /URI /URI (https://example.com) "
+                                      "/Next << /S /JavaScript /JS (app.alert('next')) >> >>")
+    path = tmp_path / "next.pdf"
+    doc.save(str(path))
+    doc.close()
+
+    src = reg.add(str(path))
+    plain, clean = tmp_path / "plain.pdf", tmp_path / "clean.pdf"
+    export([PageRef(src.id, 0)], reg, {}, ExportOptions(), str(plain))
+    export([PageRef(src.id, 0)], reg, {}, ExportOptions(sanitize=True), str(clean))
+    d = pymupdf.open(plain)
+    assert _js_actions(d)                        # carried over without sanitize
+    d.close()
+    d = pymupdf.open(clean)
+    assert _js_actions(d) == []
+    d.close()
+
+
 @pytest.mark.parametrize("name", ["javascript-stub-left-by-scrub.bin",
                                   "javascript-key-with-null-value.bin",
-                                  "javascript-action-without-s.bin"])
+                                  "javascript-action-without-s.bin",
+                                  "javascript-nested-in-array.bin"])
 def test_sanitize_fuzz_regressions_have_no_javascript_action(reg, tmp_path, name):
     path = os.path.join(os.path.dirname(__file__), "..", "tools", "fuzz", "regressions", name)
     pdf = tmp_path / "in.pdf"          # opened as PDF whatever the header, like the fuzzer does

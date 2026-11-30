@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Callable, Iterable, Optional, Sequence
 
 import pymupdf
+from pymupdf import mupdf
 
 from .pages import PageRef
 from .quality import ExportOptions
@@ -65,6 +66,7 @@ def sanitize_document(doc: pymupdf.Document) -> None:
     doc.scrub(attached_files=True, embedded_files=True, javascript=True, remove_links=True,
               xml_metadata=True, thumbnails=True, reset_fields=True, reset_responses=False,
               metadata=False, clean_pages=False, hidden_text=False, redactions=False)
+    pdf = mupdf.pdf_document_from_fz_document(doc.this)
     for xref in range(1, doc.xref_length()):      # actions not covered by scrub
         for key in ("AA", "OpenAction"):
             try:
@@ -77,15 +79,36 @@ def sanitize_document(doc: pymupdf.Document) -> None:
         # also only looks at /S, so a script under /JS survives when /S is missing or
         # damaged. Drop all of these so no JavaScript is left at all.
         try:
-            if doc.xref_get_key(xref, "S")[1] == "/JavaScript":
-                doc.xref_set_key(xref, "S", "null")
-            if doc.xref_get_key(xref, "JS")[0] != "null":
-                doc.xref_set_key(xref, "JS", "null")
             if (doc.xref_get_key(xref, "A/S")[1] == "/JavaScript"
                     or doc.xref_get_key(xref, "A/JS")[0] != "null"):
                 doc.xref_set_key(xref, "A", "null")
         except Exception:
             pass
+        _drop_scripts(pdf, xref)
+
+
+def _drop_scripts(pdf, xref: int) -> None:
+    """Remove /JS and /S /JavaScript from object ``xref`` and from every dictionary
+    nested in it, at any depth: e.g. an action chained inline through /Next, which a
+    top-level check misses (found by fuzzing). Indirect references are skipped (each
+    object gets its own pass); direct objects cannot form cycles."""
+    try:
+        stack = [mupdf.pdf_load_object(pdf, xref)]
+    except Exception:
+        return
+    while stack:
+        obj = stack.pop()
+        if mupdf.pdf_is_indirect(obj):
+            continue
+        if mupdf.pdf_is_dict(obj):
+            if not mupdf.pdf_is_null(mupdf.pdf_dict_gets(obj, "JS")):
+                mupdf.pdf_dict_dels(obj, "JS")
+            s = mupdf.pdf_dict_gets(obj, "S")
+            if mupdf.pdf_is_name(s) and mupdf.pdf_to_name(s) == "JavaScript":
+                mupdf.pdf_dict_dels(obj, "S")
+            stack.extend(mupdf.pdf_dict_get_val(obj, i) for i in range(mupdf.pdf_dict_len(obj)))
+        elif mupdf.pdf_is_array(obj):
+            stack.extend(mupdf.pdf_array_get(obj, i) for i in range(mupdf.pdf_array_len(obj)))
 
 
 def apply_metadata(doc: pymupdf.Document, metadata: dict) -> None:
