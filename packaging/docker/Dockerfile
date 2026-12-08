@@ -4,7 +4,7 @@
 #
 # Note: genuine Windows containers need a Windows host with Docker in Windows-container
 # mode; this image works anywhere Linux containers run (WSL2, Linux, macOS, CI).
-FROM tobix/pywine:3.14@sha256:adbb25c76313f5e4d29a9874ddc4ffd963504ac63e794d55ae52279d77cc2009
+FROM tobix/pywine:3.14@sha256:c43bb3bdb563ed7471847fc9e504a7391fc43a1d1336eb9bff2350f806c9580a
 
 ENV WINEDEBUG=-all \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
